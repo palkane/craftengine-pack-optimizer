@@ -8,7 +8,8 @@ import java.util.*;
 /** Combines sparse bitmap grids without changing textures or glyph identities. */
 public final class FontProviderOptimizer {
     private static final Gson JSON = new GsonBuilder().disableHtmlEscaping().create();
-    private static final String FONT = "assets/dialogmenu/font/sprites.json";
+    private static final PathMatcher ALL_FONTS =
+            FileSystems.getDefault().getPathMatcher("glob:assets/*/font/**.json");
 
     public record Result(int fontsChecked, int fontsChanged, int providersBefore, int providersAfter) {
         public String summary() {
@@ -21,12 +22,31 @@ public final class FontProviderOptimizer {
     private record Pending(Path path, String json) {}
     private record Group(JsonObject provider, Grid grid) {}
 
+    /** Globs are matched against the {@code assets/...} path inside the root or any overlay. */
+    static List<PathMatcher> matchers(List<String> globs) {
+        return globs.stream().map(glob -> {
+            if (glob == null || glob.isBlank() || !glob.startsWith("assets/"))
+                throw new IllegalArgumentException("font_merge fonts entries must be globs starting with assets/: " + glob);
+            return FileSystems.getDefault().getPathMatcher("glob:" + glob);
+        }).toList();
+    }
+
     public static Result optimize(Path root) throws IOException {
+        return optimize(root, List.of());
+    }
+
+    public static Result optimize(Path root, List<String> globs) throws IOException {
+        List<PathMatcher> selected = matchers(globs);
         List<Path> fonts;
         try (var stream = Files.walk(root)) {
             fonts = stream.filter(Files::isRegularFile).filter(path -> {
                 String name = root.relativize(path).toString().replace('\\', '/');
-                return name.equals(FONT) || name.endsWith("/" + FONT);
+                int start = name.startsWith("assets/") ? 0 : name.indexOf("/assets/") + 1;
+                if (start < 0 || !name.startsWith("assets/", start)) return false;
+                if (start > 0 && name.lastIndexOf('/', start - 2) >= 0) return false;
+                Path asset = Path.of(name.substring(start));
+                if (!ALL_FONTS.matches(asset)) return false;
+                return selected.isEmpty() || selected.stream().anyMatch(matcher -> matcher.matches(asset));
             }).sorted().toList();
         }
         int changed = 0, before = 0, after = 0;

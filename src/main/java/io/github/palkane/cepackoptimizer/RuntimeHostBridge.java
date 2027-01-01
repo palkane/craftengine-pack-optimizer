@@ -28,13 +28,14 @@ final class RuntimeHostBridge {
         group.setAccessible(true);
     }
 
-    void attach() throws Exception {
+    /** Returns true when a new adapter was installed and its published mappings restored. */
+    boolean attach() throws Exception {
         var packs = CraftEngine.instance().packManager();
         var current = packs.resourcePackHosts();
-        if (current.isEmpty() || current == installed) return;
+        if (current.isEmpty() || current == installed) return false;
         packId = plugin.getConfig().getString("pack", "default");
         var original = current.get(packId);
-        if (!needsTranslation(original, plugin.strictType())) return;
+        if (!needsTranslation(original, plugin.strictType())) return false;
         Path state = stateDirectory(plugin.getDataFolder().toPath(),
                 plugin.getConfig().getString("namespace-state-directory", "state"));
         if (java.nio.file.Files.exists(state.resolve("current.json")) && Config.obfuscateItemModel())
@@ -53,6 +54,7 @@ final class RuntimeHostBridge {
         plugin.strictHost(adapter);
         plugin.getLogger().info("Resource translation attached to CE pack '" + packId
                 + "'; native hosting and ZIP bytes retained.");
+        return true;
     }
 
     static Path stateDirectory(Path dataFolder, String configured) {
@@ -70,6 +72,7 @@ final class RuntimeHostBridge {
 
     void verify() throws Exception {
         var packs = CraftEngine.instance().packManager();
+        if (packId == null) throw new IllegalStateException("Translation host has not been attached yet");
         var named = packs.resourcePackHosts().get(packId);
         if (named == null || named.type() != plugin.strictType()
                 || group.get(packs) != installedGroup)

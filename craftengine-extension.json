@@ -1,0 +1,15 @@
+{
+  "name": {
+    "en": "CraftEnginePackOptimizer"
+  },
+  "author": {
+    "en": "palkane"
+  },
+  "description": {
+    "en": "Merges pack namespaces into minecraft while CraftEngine IDs stay put.",
+    "zh-Hans": "生成时把各命名空间并入 minecraft，减少客户端重复扫包，CE 配置 ID 不变"
+  },
+  "accent": "#3FB984",
+  "icon": "assets/icon.png",
+  "background": "assets/banner.png"
+}

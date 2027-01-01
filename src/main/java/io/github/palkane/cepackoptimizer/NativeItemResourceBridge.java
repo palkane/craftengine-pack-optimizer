@@ -10,6 +10,7 @@ import net.momirealms.craftengine.libraries.nbt.CompoundTag;
 
 /** Also used by CE's hashed-stack comparison, not only by outgoing packet encoding. */
 final class NativeItemResourceBridge implements InvocationHandler {
+    private static final int CODEC_MAX_COUNT = 99;
     private final BukkitItemManager manager;
     private final NetworkItemHandler delegate;
     private final ClientResourceBridge resources;
@@ -43,9 +44,30 @@ final class NativeItemResourceBridge implements InvocationHandler {
 
     private Optional<Item> rewrite(Item item, ClientResourceMappings map, Optional<Item> previous) {
         if (map == null || item.isEmpty()) return previous;
-        CompoundTag before = item.toNBT();
-        CompoundTag after = (CompoundTag)map.rewriteNative(before);
-        return before.equals(after) ? previous : Optional.of(manager.fromNBT(after));
+        try {
+            // Stacks above the codec limit have no NBT form (toNBT returns null), so convert a single item.
+            int count = item.count();
+            boolean oversized = count > CODEC_MAX_COUNT;
+            CompoundTag before = (oversized ? item.copyWithCount(1) : item).toNBT();
+            if (before != null) {
+                CompoundTag after = (CompoundTag)map.rewriteNative(before);
+                if (before.equals(after)) return previous;
+                Item result = manager.fromNBT(after);
+                if (result != null && !result.isEmpty()) return Optional.of(oversized ? result.count(count) : result);
+            }
+            return rewriteModel(item, map, previous);
+        } catch (RuntimeException e) {
+            resources.failed("Native item", item.id(), e);
+            return previous;
+        }
+    }
+
+    /** Items without an NBT form still need a model that exists in the merged pack. */
+    private static Optional<Item> rewriteModel(Item item, ClientResourceMappings map, Optional<Item> previous) {
+        String before = item.itemModel().orElse(null);
+        if (before == null) return previous;
+        String after = map.id("items", before);
+        return before.equals(after) ? previous : Optional.of(item.copy().itemModel(after));
     }
 
     @Override
@@ -69,8 +91,7 @@ final class NativeItemResourceBridge implements InvocationHandler {
             }
             if (method.getName().equals("c2s")) {
                 Item item = (Item)args[0];
-                ClientResourceMappings map = resources.globalMappings();
-                Optional<Item> restored = rewrite(item, map == null ? null : map.inverse(), Optional.empty());
+                Optional<Item> restored = rewrite(item, resources.c2sMappings(), Optional.empty());
                 args[0] = restored.orElse(item);
                 Optional<Item> nativeResult = (Optional<Item>)method.invoke(delegate, args);
                 return nativeResult.isPresent() ? nativeResult : restored;

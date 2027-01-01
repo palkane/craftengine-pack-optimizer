@@ -6,6 +6,7 @@ import com.github.retrooper.packetevents.protocol.recipe.data.*;
 import com.github.retrooper.packetevents.protocol.recipe.display.*;
 import com.github.retrooper.packetevents.protocol.recipe.display.slot.*;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerCraftRecipeResponse;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDeclareRecipes;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerRecipeBookAdd;
 import java.lang.reflect.*;
@@ -64,6 +65,12 @@ final class RecipeResourceBridge {
                 for (var recipe : recipes.getStonecutterRecipes())
                     after.add(new SingleInputOptionDisplay(recipe.getInput(), rewrite.slot(recipe.getOptionDisplay())));
                 if (rewrite.changed) recipes.setStonecutterRecipes(after);
+            }
+        } else if (packet instanceof WrapperPlayServerCraftRecipeResponse response) {
+            RecipeDisplay<?> ghost = response.getRecipeDisplay();
+            if (ghost != null) {
+                RecipeDisplay<?> after = rewrite.display(ghost);
+                if (rewrite.changed) response.setRecipeDisplay(after);
             }
         }
         return rewrite.changed;

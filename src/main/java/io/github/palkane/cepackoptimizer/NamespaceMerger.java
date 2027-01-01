@@ -7,7 +7,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/** Offline candidate builder. Runtime resource IDs must be migrated before publication. */
+/** Moves every non-vanilla namespace under a path prefix and records the client-side ID changes. */
 public final class NamespaceMerger {
     private static final Gson JSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final Pattern ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9/._-]+");
@@ -35,29 +35,52 @@ public final class NamespaceMerger {
         return null;
     }
 
-    private static String remapId(String value, Set<String> namespaces, String targetNamespace) {
-        if (!ID.matcher(value).matches()) return value;
+    private static final Pattern TRIM_LAYER = Pattern.compile("trims/entity/[^/]+/");
+    private static final List<String> REGISTRY_DIRECTORIES = List.of(
+            "painting/", "entity/banner/", "entity/shield/", "entity/decorated_pot/", "trims/models/armor/",
+            "effect/", "gui/sprites/hud/locator_bar_dot/");
+
+    /**
+     * Directory that clients prepend to an ID (paintings, banner/shield and pot patterns, armor trims,
+     * post-effect textures, waypoint icons). The namespace is inserted after it so {@code minecraft:<ns>/<id>} resolves.
+     */
+    static String registryDirectory(String path) {
+        for (String directory : REGISTRY_DIRECTORIES) if (path.startsWith(directory)) return directory;
+        var trim = TRIM_LAYER.matcher(path);
+        return trim.lookingAt() ? trim.group() : null;
+    }
+
+    /** Path below the type directory after the namespace moves into the target namespace. */
+    static String movedPath(String namespace, String path) {
+        String directory = registryDirectory(path);
+        return directory == null ? namespace + "/" + path
+                : directory + namespace + "/" + path.substring(directory.length());
+    }
+
+    private static String remapId(String value, Set<String> namespaces, String targetNamespace, Set<String> kept) {
+        if (!ID.matcher(value).matches() || kept.contains(value)) return value;
         int colon = value.indexOf(':');
         String namespace = value.substring(0, colon);
         if (namespace.equals("minecraft") || !namespaces.contains(namespace)) return value;
-        return targetNamespace + ":" + namespace + "/" + value.substring(colon + 1);
+        return targetNamespace + ":" + movedPath(namespace, value.substring(colon + 1));
     }
 
-    private static JsonElement rewrite(JsonElement value, String field, Set<String> namespaces, String targetNamespace) {
+    private static JsonElement rewrite(JsonElement value, String field, Set<String> namespaces, String targetNamespace,
+                                       Set<String> kept) {
         if (value.isJsonObject()) {
             JsonObject result = new JsonObject();
             for (var entry : value.getAsJsonObject().entrySet())
-                result.add(entry.getKey(), rewrite(entry.getValue(), entry.getKey(), namespaces, targetNamespace));
+                result.add(entry.getKey(), rewrite(entry.getValue(), entry.getKey(), namespaces, targetNamespace, kept));
             return result;
         }
         if (value.isJsonArray()) {
             JsonArray result = new JsonArray();
-            for (JsonElement child : value.getAsJsonArray()) result.add(rewrite(child, field, namespaces, targetNamespace));
+            for (JsonElement child : value.getAsJsonArray()) result.add(rewrite(child, field, namespaces, targetNamespace, kept));
             return result;
         }
         if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
                 && !LITERAL_FIELDS.contains(field))
-            return new JsonPrimitive(remapId(value.getAsString(), namespaces, targetNamespace));
+            return new JsonPrimitive(remapId(value.getAsString(), namespaces, targetNamespace, kept));
         return value.deepCopy();
     }
 
@@ -79,7 +102,7 @@ public final class NamespaceMerger {
         int slash = asset.path.indexOf('/');
         if (slash < 0) return target + asset.namespace + "/" + asset.path;
         return target + asset.path.substring(0, slash + 1)
-                + asset.namespace + "/" + asset.path.substring(slash + 1);
+                + movedPath(asset.namespace, asset.path.substring(slash + 1));
     }
 
     private static void mergeJson(Map<String, byte[]> plan, String target, JsonObject value) {
@@ -102,17 +125,39 @@ public final class NamespaceMerger {
             throw new IllegalArgumentException("Inconsistent runtime ID: " + oldId);
     }
 
-    public static Result optimize(Path root) throws IOException {
-        return optimize(root, "custom");
+    /** Kept file paths (relative to the pack root) and the resource IDs that must not be remapped. */
+    record Kept(Set<String> files, Set<String> ids) {
+        static final Kept NONE = new Kept(Set.of(), Set.of());
+        Set<String> namespaces() {
+            Set<String> result = new TreeSet<>();
+            for (String file : files) {
+                int start = file.startsWith("assets/") ? 0 : file.indexOf("/assets/") + 1;
+                result.add(file.substring(start).split("/", 3)[1]);
+            }
+            return result;
+        }
     }
 
-    public static Result optimize(Path root, String targetNamespace) throws IOException {
-        if (!Set.of("minecraft", "custom").contains(targetNamespace))
-            throw new IllegalArgumentException("Unsupported target namespace");
-        Path metadataFile = root.resolve("pack.mcmeta");
-        JsonObject metadata = JsonParser.parseString(Files.readString(metadataFile)).getAsJsonObject();
-        if (metadata.has("filter"))
-            throw new IllegalArgumentException("Resource filters need explicit migration; candidate refused");
+    static List<PathMatcher> keepMatchers(List<String> globs) {
+        return globs.stream().map(glob -> {
+            if (glob == null || glob.isBlank() || !glob.startsWith("assets/"))
+                throw new IllegalArgumentException("keep-namespace entries must be globs starting with assets/: " + glob);
+            return FileSystems.getDefault().getPathMatcher("glob:" + glob);
+        }).toList();
+    }
+
+    /** Type-agnostic resource ID of a file: {@code ns:<path below the type directory>} without extension. */
+    private static String resourceId(Asset asset) {
+        int slash = asset.path.indexOf('/');
+        if (slash <= 0) return null;
+        String path = asset.path.substring(slash + 1);
+        if (path.endsWith(".mcmeta")) path = path.substring(0, path.length() - 7);
+        for (String extension : List.of(".json", ".png", ".ogg"))
+            if (path.endsWith(extension)) return asset.namespace + ":" + path.substring(0, path.length() - extension.length());
+        return asset.namespace + ":" + path;
+    }
+
+    private static Set<String> layers(Path root, JsonObject metadata) throws IOException {
         Set<String> layers = new LinkedHashSet<>();
         layers.add("");
         if (metadata.has("overlays")) {
@@ -129,6 +174,54 @@ public final class NamespaceMerger {
                 if (Files.isDirectory(child.resolve("assets")))
                     layers.add(child.getFileName().toString() + "/");
         }
+        return layers;
+    }
+
+    /** Files matching the globs, plus every same-ID file and every event of a kept sounds.json. */
+    static Kept kept(Path root, List<PathMatcher> matchers) throws IOException {
+        if (matchers.isEmpty()) return Kept.NONE;
+        JsonObject metadata = JsonParser.parseString(Files.readString(root.resolve("pack.mcmeta"))).getAsJsonObject();
+        Set<String> layers = layers(root, metadata);
+        Map<String, Asset> assets = new TreeMap<>();
+        try (var paths = Files.walk(root)) {
+            for (Path path : paths.filter(Files::isRegularFile).toList()) {
+                String relative = root.relativize(path).toString().replace('\\', '/');
+                Asset asset = asset(relative, layers);
+                if (asset != null && !asset.namespace.equals("minecraft")) assets.put(relative, asset);
+            }
+        }
+        Set<String> files = new TreeSet<>(), ids = new HashSet<>();
+        for (var entry : assets.entrySet()) {
+            Asset asset = entry.getValue();
+            Path local = Path.of("assets", asset.namespace, asset.path);
+            if (matchers.stream().noneMatch(matcher -> matcher.matches(local))) continue;
+            files.add(entry.getKey());
+            String id = resourceId(asset);
+            if (id != null) ids.add(id);
+            if (asset.path.equals("sounds.json")) {
+                JsonElement sounds = JsonParser.parseString(Files.readString(root.resolve(entry.getKey())));
+                if (sounds.isJsonObject())
+                    for (String event : sounds.getAsJsonObject().keySet()) ids.add(asset.namespace + ":" + event);
+            }
+        }
+        // A reference cannot tell a texture from a same-named model, so keep every file behind a kept ID.
+        for (var entry : assets.entrySet())
+            if (ids.contains(resourceId(entry.getValue()))) files.add(entry.getKey());
+        return files.isEmpty() ? Kept.NONE : new Kept(Set.copyOf(files), Set.copyOf(ids));
+    }
+
+    public static Result optimize(Path root, String targetNamespace) throws IOException {
+        return optimize(root, targetNamespace, Kept.NONE);
+    }
+
+    static Result optimize(Path root, String targetNamespace, Kept kept) throws IOException {
+        if (!Set.of("minecraft", "custom").contains(targetNamespace))
+            throw new IllegalArgumentException("Unsupported target namespace");
+        Path metadataFile = root.resolve("pack.mcmeta");
+        JsonObject metadata = JsonParser.parseString(Files.readString(metadataFile)).getAsJsonObject();
+        if (metadata.has("filter"))
+            throw new IllegalArgumentException("Resource filters need explicit migration; candidate refused");
+        Set<String> layers = layers(root, metadata);
         Map<String, byte[]> source = new TreeMap<>();
         Set<String> namespaces = new TreeSet<>();
         try (var paths = Files.walk(root)) {
@@ -141,6 +234,7 @@ public final class NamespaceMerger {
                 if (asset != null) namespaces.add(asset.namespace);
             }
         }
+        Set<String> keptNamespaces = kept.namespaces();
         if (namespaces.stream().allMatch(n -> n.equals("minecraft") || n.equals(targetNamespace)))
             return new Result(source.size(), 0, 0, namespaces, namespaces, Map.of());
         Map<String, byte[]> plan = new TreeMap<>();
@@ -156,7 +250,8 @@ public final class NamespaceMerger {
                 plan.put(path, bytes);
                 continue;
             }
-            String target = destination(asset, targetNamespace);
+            boolean keep = kept.files().contains(path);
+            String target = keep ? path : destination(asset, targetNamespace);
             if (!path.equals(target)) moved++;
             if (path.endsWith(".json") || path.endsWith(".mcmeta")) {
                 JsonElement original = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8));
@@ -166,28 +261,30 @@ public final class NamespaceMerger {
                         JsonObject atlasSource = value.getAsJsonObject();
                         if (atlasSource.has("sprite")) {
                             String sprite = atlasSource.get("sprite").getAsString();
-                            runtime(runtime, "sprites", sprite, remapId(sprite, namespaces, targetNamespace));
+                            runtime(runtime, "sprites", sprite, remapId(sprite, namespaces, targetNamespace, kept.ids()));
                         } else if (atlasSource.has("resource") && atlasSource.get("type").getAsString()
                                 .replace("minecraft:", "").equals("single")) {
                             String sprite = atlasSource.get("resource").getAsString();
-                            runtime(runtime, "sprites", sprite, remapId(sprite, namespaces, targetNamespace));
+                            runtime(runtime, "sprites", sprite, remapId(sprite, namespaces, targetNamespace, kept.ids()));
                         }
                         if (atlasSource.has("regions")) for (JsonElement region : atlasSource.getAsJsonArray("regions")) {
                             String sprite = region.getAsJsonObject().get("sprite").getAsString();
-                            runtime(runtime, "sprites", sprite, remapId(sprite, namespaces, targetNamespace));
+                            runtime(runtime, "sprites", sprite, remapId(sprite, namespaces, targetNamespace, kept.ids()));
                         }
                     }
                 }
-                JsonElement updated = rewrite(original, "", namespaces, targetNamespace);
+                // Translation values are display text; an "ns:path"-shaped sentence is not a resource ID.
+                JsonElement updated = asset.path.startsWith("lang/") ? original
+                        : rewrite(original, "", namespaces, targetNamespace, kept.ids());
                 if (!original.equals(updated)) {
                     bytes = JSON.toJson(updated).getBytes(StandardCharsets.UTF_8);
                     rewritten++;
                 }
-                if (asset.path.equals("sounds.json")) {
+                if (asset.path.equals("sounds.json") && !keep) {
                     JsonObject sounds = new JsonObject();
                     for (var sound : updated.getAsJsonObject().entrySet()) {
                         String key = asset.namespace.equals("minecraft") ? sound.getKey()
-                                : asset.namespace + "/" + sound.getKey();
+                                : movedPath(asset.namespace, sound.getKey());
                         if (targetNamespace.equals("minecraft") && plan.containsKey(target)
                                 && JsonParser.parseString(new String(plan.get(target), StandardCharsets.UTF_8))
                                 .getAsJsonObject().has(key))
@@ -199,14 +296,14 @@ public final class NamespaceMerger {
                     mergeJson(plan, target, sounds);
                     continue;
                 }
-                if (asset.path.startsWith("lang/")) {
+                if (asset.path.startsWith("lang/") && !keep) {
                     mergeJson(plan, target, updated.getAsJsonObject());
                     continue;
                 }
             } else if (path.endsWith(".glsl") || path.endsWith(".vsh") || path.endsWith(".fsh")) {
                 String original = new String(bytes, StandardCharsets.UTF_8);
                 String updated = IMPORT.matcher(original).replaceAll(match ->
-                        match.group(1) + remapId(match.group(2), namespaces, targetNamespace) + match.group(3));
+                        match.group(1) + remapId(match.group(2), namespaces, targetNamespace, kept.ids()) + match.group(3));
                 if (!original.equals(updated)) {
                     bytes = updated.getBytes(StandardCharsets.UTF_8);
                     rewritten++;
@@ -215,14 +312,21 @@ public final class NamespaceMerger {
             if (plan.putIfAbsent(target, bytes) != null)
                 throw new IllegalArgumentException("Resource collision: " + target);
             int slash = asset.path.indexOf('/');
-            if (slash > 0 && !asset.namespace.equals("minecraft")) {
+            if (slash > 0 && !asset.namespace.equals("minecraft") && !keep) {
                 String type = asset.path.substring(0, slash);
                 String idPath = asset.path.substring(slash + 1);
                 if (idPath.endsWith(".json")) idPath = idPath.substring(0, idPath.length() - 5);
                 else if (type.equals("textures") && idPath.endsWith(".png"))
                     idPath = idPath.substring(0, idPath.length() - 4);
                 runtime(runtime, type, asset.namespace + ":" + idPath,
-                        targetNamespace + ":" + asset.namespace + "/" + idPath);
+                        targetNamespace + ":" + movedPath(asset.namespace, idPath));
+                String directory = registryDirectory(idPath);
+                // Registry entries name these textures relative to the fixed directory.
+                if (directory != null && type.equals("textures") && path.endsWith(".png")) {
+                    String assetId = idPath.substring(directory.length());
+                    runtime(runtime, "registry_assets", asset.namespace + ":" + assetId,
+                            targetNamespace + ":" + asset.namespace + "/" + assetId);
+                }
             }
         }
         // Finish all parsing/collision checks before mutating the isolated staging tree.
@@ -245,18 +349,9 @@ public final class NamespaceMerger {
             Asset asset = asset(path, layers);
             if (asset != null) after.add(asset.namespace);
         }
-        if (!after.stream().allMatch(n -> n.equals("minecraft") || n.equals(targetNamespace)))
+        if (!after.stream().allMatch(n -> n.equals("minecraft") || n.equals(targetNamespace)
+                || keptNamespaces.contains(n)))
             throw new AssertionError("Candidate still has old namespaces");
         return new Result(plan.size(), moved, rewritten, namespaces, after, runtime);
-    }
-
-    public static void main(String[] args) throws Exception {
-        if (args.length != 2) throw new IllegalArgumentException("Usage: <isolated-pack-tree> <report.json>");
-        Path root = OptimizerCli.isolatedRoot(args[0]);
-        Result result = optimize(root);
-        Files.writeString(Path.of(args[1]), new GsonBuilder().setPrettyPrinting().create().toJson(result));
-        System.out.println("Offline candidate: " + result.namespacesBefore.size() + " -> "
-                + result.namespacesAfter.size() + " namespaces; " + result.moved + " moved, "
-                + result.rewritten + " rewritten; runtime resource IDs are NOT installed.");
     }
 }
