@@ -13,67 +13,43 @@ CraftEngine（CE）资源包优化插件。生成资源包时，把各个自定�
 | | 最低要求 | 实测通过 |
 | --- | --- | --- |
 | Minecraft 服务端 | 1.20.1 | Paper 1.20.1、1.21.4、26.3 |
-| CraftEngine | 26.9 | 26.9.2、26.12.2 |
+| CraftEngine | 26.9 | 26.9.2、26.12.2、26.12.3 |
 | PacketEvents | 2.8.0 | 2.15.1 |
 | Java | 21 | 21、25 |
 
 社区版和高级版 CE 都能用。PacketEvents 早于 2.9.5 时，进度界面的文字、图标和背景不转译。
 
-1. 安装 CraftEngine、PacketEvents 和本插件，启动服务器。只装插件、不改工作流时，CE 照常生成和发送原来的资源包。
-2. 在 CE 的 `config.yml` 里，把工作流中的 `zip` 步骤换成下面这步，其他步骤和托管方式不动：
+1. 把 CraftEngine、PacketEvents 和本插件放进 `plugins`。
+2. 重启服务器。
+
+装好了，CE 的配置一行都不用改。第一次启动会自动生成并上传归并后的资源包，控制台出现 `Merged resource pack is ready.` 就是成功。以后照常使用 `ce reload all`。
+
+**卸载：** 删掉本插件的 JAR，重启后执行一次 `ce reload all`，CE 就会恢复生成原来的资源包。
+
+## 可选设置
+
+都在 `plugins/CraftEnginePackOptimizer/config.yml`，改完重启。
+
+- `pack`：要优化的 CE 托管包 ID，默认 `default`。
+- `keep-namespace`：想留在原命名空间的资源，例如 `assets/example/textures/painting/**`。
+- `auto`：设为 `false` 后不再自动接管，需要自己在 CE 工作流里写 `protected_prefix_zip` 步骤。
+
+插件只接管会上传到这个包的 `zip` 步骤，其他工作流照旧。开启了 CE 高级版混淆也能直接用：生成时会自动跳过命名空间和物品模型的改名，其余保护照常生效。
+
+### 外链等手动上传方式
+
+CE 里没有 `upload` 步骤时插件认不出哪个 ZIP 要发给玩家，需要把工作流的 `zip` 步骤换成：
 
 ```yaml
 - type: cepackoptimizer:protected_prefix_zip
   path: ./generated/resource_pack.zip
-  store-png: false
-  # 可选：匹配的资源留在原命名空间，不归并也不转译，路径从 assets/ 开始
-  # keep-namespace:
-  #   - assets/example/textures/painting/**
 ```
 
-例如 CE 默认工作流改完后是这样：
-
-```yaml
-resource-pack:
-  workflows:
-    default:
-      trigger: reload_pack
-      steps:
-        - type: generate
-        - type: validate
-        - type: cepackoptimizer:protected_prefix_zip
-          path: "./generated/resource_pack.zip"
-          store-png: false
-        - type: upload
-          pack: default
-          path: "./generated/resource_pack.zip"
-        - type: send_pack
-          pack: default
-```
-
-3. 如果开启了 CE 高级版的混淆（`obfuscation.enable: true`），还要改两项。没开混淆的跳过这一步：
-
-```yaml
-resource-pack:
-  protection:
-    obfuscation:
-      item-model:
-        enable: false
-      namespace:
-        amount: 0
-```
-
-4. 执行 `ce reload all`。看到 `Merged pack namespaces into minecraft` 和 CE 的上传成功提示就完成了，玩家重新接收资源包后生效。上传失败时继续使用上一个包和它的映射。
-
-**换回原来的方式：** 把这一步改回 `zip`，执行 `ce reload all`，插件会自动停用转译，之后可以卸载。
-
-**托管的包 ID 不是 `default`：** 在本插件 `config.yml` 里把 `pack` 改成对应 ID，重启服务器。
-
-**外链等手动上传方式：** 不加 `upload` 和 `send_pack` 步骤。生成后手动上传 ZIP，在 CE 里填写下载地址和这个 ZIP 的 SHA-1，执行 `ce reload`，再运行原来的发包工作流。SHA-1 缺少或对不上时，插件会拒绝发包，避免玩家收到对不上映射的资源包。
+生成后手动上传 ZIP，在 CE 里填写下载地址和这个 ZIP 的 SHA-1，执行 `ce reload`，再发给玩家。SHA-1 缺少或对不上时，插件会拒绝发包。
 
 ### 可选字体合并
 
-需要时，在 `protected_prefix_zip` 之前加入：
+需要时，在 CE 工作流的 `zip` 步骤之前加入：
 
 ```yaml
 - type: cepackoptimizer:font_merge
@@ -97,7 +73,7 @@ resource-pack:
 - 发布状态默认保存在本插件的 `state/`。不要单独删除映射文件；多服共享同一优化包时，应配置相同的 `namespace-state-directory`，保留整个状态目录，且不要并发生成。`state/objects/` 只保留当前发布、待发布和最近一个旧版本的 ZIP，更早的版本会自动清理。
 - 旧版工作流 `slim`、`namespace_candidate`、`namespace_merge`、`namespace_bind`、`namespace_strict` 及托管类型 `cepackoptimizer:shards` 已停用，配置中仍使用时会报错提示改用 `protected_prefix_zip`。
 - **从旧版升级：** 换 JAR 后先完整生成并上传一次新包，再开放玩家进入；外链同步更新 URL 和 SHA-1。
-- 本插件配置修改后正常重启；普通 `ce reload` 不重新生成资源包。优化效果取决于资源包和客户端，不承诺固定加载时间。
+- 普通 `ce reload` 不重新生成资源包。优化效果取决于资源包和客户端，不承诺固定加载时间。
 
 控制台可用 `cepackpreview status` 查看转译计数，`cepackpreview verify-host` 检查托管路由，`cepackpreview verify` 检查已发布物品映射的往返。这些检查不代替实际客户端显示验证。
 
@@ -115,18 +91,11 @@ CraftEnginePackOptimizer merges every custom namespace of a CraftEngine resource
 
 Requires Java 21, Minecraft 1.20.1+, CraftEngine 26.9+ and PacketEvents 2.8.0+. Tested on Paper 1.20.1, 1.21.4 and 26.3.
 
-1. Install CraftEngine, PacketEvents and this plugin, then start the server.
-2. In CraftEngine's `config.yml`, replace the workflow's `zip` step with:
+1. Put CraftEngine, PacketEvents and this plugin into `plugins`.
+2. Restart the server.
 
-```yaml
-- type: cepackoptimizer:protected_prefix_zip
-  path: ./generated/resource_pack.zip
-  store-png: false
-```
+That is all. CraftEngine's config needs no changes. The merged pack is generated and uploaded on the first start; the console prints `Merged resource pack is ready.` Keep using `ce reload all` as usual. To uninstall, remove the JAR, restart and run `ce reload all` once.
 
-3. Only if you enabled obfuscation in the premium edition: set `obfuscation.item-model.enable: false` and `obfuscation.namespace.amount: 0`.
-4. Run `ce reload all`.
-
-To go back, restore the `zip` step and run `ce reload all` again. For hosts without automatic upload, upload the generated ZIP yourself and enter its URL and SHA-1 in CraftEngine.
+For hosts without an `upload` step, replace the workflow's `zip` step with `type: cepackoptimizer:protected_prefix_zip` (same `path`), upload the generated ZIP yourself and enter its URL and SHA-1 in CraftEngine.
 
 Licensed under Apache 2.0 with the Commons Clause: free to use, modify and share, but not to sell. See `LICENSE`.

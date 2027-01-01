@@ -1,6 +1,13 @@
+# Merge the pack in CraftEngine's own zip step. No CraftEngine config changes are needed.
+# Set to false to add the cepackoptimizer:protected_prefix_zip step to your workflows yourself.
+auto: true
+
 # CE pack ID to optimize. Its native hosting type and settings are left unchanged.
 pack: default
 
+# Files that stay in their own namespace, as globs starting with assets/.
+keep-namespace: []
+
 # Relative to this plugin's data directory, or an absolute shared directory.
-# Existing installations must point this to their existing publication state.
+# Servers that share one pack must use the same directory.
 namespace-state-directory: state

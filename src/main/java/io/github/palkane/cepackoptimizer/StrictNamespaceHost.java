@@ -277,6 +277,7 @@ final class StrictNamespaceHost implements ResourcePackHost {
     private static boolean matches(List<ResourcePackDownloadData> downloads, StrictNamespacePack.Result result) {
         return downloads.stream().anyMatch(data -> result.outputSha1().equalsIgnoreCase(data.sha1()));
     }
+    boolean published() { return Files.exists(currentPath()); }
     @Override public boolean canUpload() { return original.canUpload(); }
     @Override public ResourcePackHostType<?> type() { return type; }
 }

@@ -6,7 +6,6 @@ import java.util.*;
 import net.momirealms.craftengine.core.pack.AbstractPackManager;
 import net.momirealms.craftengine.core.pack.host.*;
 import net.momirealms.craftengine.core.plugin.CraftEngine;
-import net.momirealms.craftengine.core.plugin.config.*;
 
 /** CE 26.9.2 has host getters but no replacement API. Never edits its YAML or host registry. */
 final class RuntimeHostBridge {
@@ -38,8 +37,6 @@ final class RuntimeHostBridge {
         if (!needsTranslation(original, plugin.strictType())) return false;
         Path state = stateDirectory(plugin.getDataFolder().toPath(),
                 plugin.getConfig().getString("namespace-state-directory", "state"));
-        if (java.nio.file.Files.exists(state.resolve("current.json")) && Config.obfuscateItemModel())
-            throw new IllegalStateException("Native item-model obfuscation must remain disabled for published mappings");
         var adapter = new StrictNamespaceHost(state, original, plugin.strictType(), plugin::installStrictMappings);
         adapter.restoreMappings();
         var replacement = new LinkedHashMap<>(current);

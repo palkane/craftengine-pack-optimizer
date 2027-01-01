@@ -9,7 +9,7 @@ import java.util.HashMap;
 import net.momirealms.craftengine.core.pack.workflow.*;
 import net.momirealms.craftengine.core.pack.host.*;
 import net.momirealms.craftengine.core.item.network.ItemModelMappings;
-import net.momirealms.craftengine.core.plugin.config.Config;
+import net.momirealms.craftengine.core.plugin.CraftEngine;
 import net.momirealms.craftengine.core.util.Key;
 import org.bukkit.command.CommandSender;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -31,6 +31,7 @@ public final class CraftEnginePackOptimizer extends JavaPlugin implements Listen
     private NativeItemResourceBridge nativeItems;
     private RuntimeHostBridge runtimeHost;
     private volatile Map<String, Map<String, String>> strictMappings = Map.of();
+    private boolean started;
 
     @Override
     public void onLoad() {
@@ -39,7 +40,7 @@ public final class CraftEnginePackOptimizer extends JavaPlugin implements Listen
                 section -> new FontWorkflow(section.getStringList("fonts", List.of())));
         protectedWorkflowType = PackWorkflows.register(Key.of("cepackoptimizer:protected_prefix_zip"),
                 section -> new ProtectedWorkflow(section.getString("path", "./generated/resource_pack.zip"),
-                        section.getBoolean("store-png", false),
+                        true, section.getBoolean("store-png", false), false,
                         section.getStringList("keep-namespace", List.of())));
         for (String id : RETIRED_WORKFLOWS)
             PackWorkflows.<PackWorkflow>register(Key.of("cepackoptimizer:" + id), section -> {
@@ -59,6 +60,7 @@ public final class CraftEnginePackOptimizer extends JavaPlugin implements Listen
         if (bridge != null) bridge.install(mappings);
         else new ClientResourceMappings(mappings);
         strictMappings = mappings;
+        if (!mappings.isEmpty()) CraftEngineCompatibility.disableItemModelObfuscation();
     }
 
     @Override
@@ -87,7 +89,6 @@ public final class CraftEnginePackOptimizer extends JavaPlugin implements Listen
                         .filter(name -> name.regionMatches(true, 0, args[1], 0, args[1].length())).toList();
             return List.of();
         });
-        getLogger().info("Ready. Use the cepackoptimizer:protected_prefix_zip step in a CraftEngine pack workflow.");
     }
 
     private void handleCommand(CommandSender sender, String[] args) {
@@ -175,11 +176,37 @@ public final class CraftEnginePackOptimizer extends JavaPlugin implements Listen
     @EventHandler(priority = EventPriority.LOWEST)
     public void onCraftEngineReload(CraftEngineReloadEvent event) {
         try {
-            if (runtimeHost != null && runtimeHost.attach()) return;
+            if (runtimeHost != null && !runtimeHost.attach() && strictHost != null) strictHost.restoreMappings();
         } catch (Exception e) {
             throw new IllegalStateException("Cannot reattach transparent resource translation", e);
         }
-        if (strictHost != null) strictHost.restoreMappings();
+        if (getConfig().getBoolean("auto", true)) takeOver();
+    }
+
+    private void takeOver() {
+        List<String> workflows;
+        try {
+            workflows = WorkflowTakeover.apply(getConfig().getString("pack", "default"),
+                    (path, protection, storePng, storeOgg) ->
+                            new ProtectedWorkflow(path, protection, storePng, storeOgg, getConfig().getStringList("keep-namespace")));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            getLogger().log(java.util.logging.Level.WARNING,
+                    "Cannot use the CraftEngine zip step automatically; add cepackoptimizer:protected_prefix_zip yourself", e);
+            return;
+        }
+        boolean first = !started;
+        started = true;
+        if (!first || workflows.isEmpty() || strictHost == null || strictHost.published()) return;
+        getLogger().info("First run: generating the merged resource pack now.");
+        CraftEngine.instance().scheduler().executeAsync(() -> {
+            try {
+                CraftEngine.instance().packManager().triggerWorkflows(PackWorkflowSequence.RELOAD_PACK);
+                if (strictHost.published()) getLogger().info("Merged resource pack is ready.");
+                else getLogger().warning("No merged pack was uploaded; run: ce reload all");
+            } catch (Exception e) {
+                getLogger().log(java.util.logging.Level.WARNING, "First generation failed; run: ce reload all", e);
+            }
+        });
     }
 
     @Override public void onDisable() {
@@ -195,12 +222,16 @@ public final class CraftEnginePackOptimizer extends JavaPlugin implements Listen
 
     private final class ProtectedWorkflow implements PackWorkflow {
         private final String path;
+        private final boolean protection;
         private final boolean storePng;
+        private final boolean storeOgg;
         private final List<java.nio.file.PathMatcher> keep;
 
-        private ProtectedWorkflow(String path, boolean storePng, List<String> keep) {
+        private ProtectedWorkflow(String path, boolean protection, boolean storePng, boolean storeOgg, List<String> keep) {
             this.path = path;
+            this.protection = protection;
             this.storePng = storePng;
+            this.storeOgg = storeOgg;
             this.keep = NamespaceMerger.keepMatchers(keep);
         }
 
@@ -209,20 +240,22 @@ public final class CraftEnginePackOptimizer extends JavaPlugin implements Listen
             CraftEngineCompatibility.requireStorePng(storePng);
             validation.requireGeneratedPack();
             // CE skips its atlas repair for obfuscated packs, so only declare protection that will really obfuscate.
-            validation.zip(path, Config.enableObfuscation());
+            validation.zip(path, protection && CraftEngineCompatibility.obfuscates());
         }
         @Override public void execute(PackWorkflowContext context) throws Exception {
             if (strictHost == null) throw new IllegalStateException("Protected-prefix host is not installed");
-            if (Config.enableObfuscation() && (Config.namespaceAmount() != 0 || Config.obfuscateItemModel()))
-                throw new IllegalStateException("protected_prefix_zip requires namespace.amount: 0 and item-model.enable: false"
-                        + " under resource-pack.protection.obfuscation in the CraftEngine config");
             var prepared = ProtectedNamespacePack.prepare(context.generatedPackPath(), keep);
             // CE commits these with the ZIP it writes next; its Bedrock generator resolves models through them.
             Map<Key, Key> items = new HashMap<>();
             prepared.merge().runtimeIds().getOrDefault("items", Map.of())
                     .forEach((from, to) -> items.put(Key.of(from), Key.of(to)));
             ItemModelMappings.setMappings(items);
-            CraftEngineCompatibility.zip(context, path, storePng);
+            int namespaceAmount = CraftEngineCompatibility.disableRenaming();
+            try {
+                CraftEngineCompatibility.zip(context, path, protection, storePng, storeOgg);
+            } finally {
+                CraftEngineCompatibility.restoreNamespaceAmount(namespaceAmount);
+            }
             var result = ProtectedNamespacePack.seal(context.resolvePath(path), prepared);
             strictHost.stage(context.resolvePath(path), result);
             getLogger().info("Merged pack namespaces into minecraft"
